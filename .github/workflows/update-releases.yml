@@ -1,0 +1,44 @@
+name: Update published releases
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-published-releases
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'agents-tools/homebrew-tap' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests
+      - name: Verify published releases
+        id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release_updates.py prepare "$RUNNER_TEMP/release-update.json"
+      - name: Create tap update token
+        id: automation
+        if: steps.releases.outputs.changed == 'true'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Reconcile the package update pull request
+        if: steps.releases.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.automation.outputs.token }}
+          APP_SLUG: ${{ steps.automation.outputs.app-slug }}
+        run: python3 -B scripts/release_updates.py propose "$RUNNER_TEMP/release-update.json"

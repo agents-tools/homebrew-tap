@@ -18,6 +18,7 @@
   <a href="#quick-look">Quick look</a> ·
   <a href="#install">Install</a> ·
   <a href="#formula-maintenance">Formula maintenance</a> ·
+  <a href="#cask-maintenance">Cask maintenance</a> ·
   <a href="#contributing">Contributing</a> ·
   <a href="#license">License</a>
 </p>
@@ -25,8 +26,9 @@
 ## Overview
 
 This is the Homebrew tap for [agents](https://github.com/agents-tools/cli),
-which installs and updates agent skills and instructions, resolved to exact
-versions. Formulae track the upstream CLI releases; the tap has no independent
+the CLI for installing and updating agent skills and instructions, and
+[Agents App](https://github.com/agents-tools/app), the native macOS app. The
+formula and cask track their upstream releases. The tap has no independent
 version or release tags.
 
 ## Quick look
@@ -38,6 +40,21 @@ agents --version
 ```
 
 ## Install
+
+### Agents App
+
+```sh
+brew install --cask agents-tools/tap/agents-app
+```
+
+The fully qualified install grants [Homebrew trust](https://docs.brew.sh/Tap-Trust)
+to the Agents App cask on Homebrew versions that require tap trust.
+
+Agents App requires macOS 15 (Sequoia) or later. The cask installs the universal
+app for Apple silicon and Intel. Open **Agents App** from Applications after
+installation.
+
+### agents CLI
 
 The Quick look installs the stable release selected by
 [Formula/agents.rb](Formula/agents.rb)'s archive URL and SHA-256. Homebrew,
@@ -89,6 +106,31 @@ policy. Both workflows also support manual dispatch.
 
 For workflow changes, run `actionlint` on every workflow.
 
+## Cask maintenance
+
+Update [Casks/agents-app.rb](Casks/agents-app.rb) after the
+[upstream app release](https://github.com/agents-tools/app/releases) is published.
+Verify the universal ZIP's SHA-256 digest and update the cask version and
+checksum together. Include the release, digest and validation results in the
+pull request.
+
+The `cask` CI job checks Homebrew style, installs the published archive into
+a temporary application directory and verifies the installed app's code
+signature. Run the same checks from the tap root in a fresh macOS environment
+with Homebrew and an unregistered `agents-tools/tap` namespace. Commit the
+candidate first so Homebrew can clone the checkout.
+
+```sh
+appdir="$(mktemp -d)"
+brew style Casks/agents-app.rb
+brew tap agents-tools/tap "$PWD"
+brew install --cask --appdir="$appdir" agents-tools/tap/agents-app
+codesign --verify --deep --strict "$appdir/Agents App.app"
+brew uninstall --cask agents-tools/tap/agents-app
+brew untap agents-tools/tap
+rmdir "$appdir"
+```
+
 ## Social preview
 
 Render and check the committed
@@ -105,8 +147,8 @@ Read the organization's
 [contributing guide](https://github.com/agents-tools/.github/blob/master/CONTRIBUTING.md)
 and follow its
 [maintenance change flow](https://github.com/agents-tools/.github/blob/master/MAINTENANCE.md#change-flow).
-The [formula maintenance instructions](#formula-maintenance) above own this
-repository's development and validation commands.
+See [Formula maintenance](#formula-maintenance) and
+[Cask maintenance](#cask-maintenance) for the repository's validation commands.
 
 ## License
 

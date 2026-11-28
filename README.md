@@ -80,14 +80,21 @@ unprefixed release tag. For Agents App, it checks the published universal ZIP's
 GitHub asset digest against its companion checksum at the `v`-prefixed release
 tag. The workflow rejects downgrades and checksum changes to pinned versions.
 
-The tap's dedicated GitHub App is installed on this repository with **Contents**
-and **Pull requests** write access. A change uses the repository's
+Install the tap's dedicated GitHub App on this repository with **Contents**
+and **Pull requests** write access. Configure the repository's
 `AUTOMATION_APP_CLIENT_ID` variable and `AUTOMATION_APP_PRIVATE_KEY` secret
-to create a short-lived token. The App prepares one pull request from
+before the first package update. A release change uses these credentials to
+create a short-lived token. The App prepares one pull request from
 `automation/published-release-updates` using GitHub-verified commits. The
-workflow checks that `policy / policy`, `homebrew / homebrew`, and `cask` are
-required before making a proposal. GitHub enforces the branch rules for squash
-auto-merge.
+workflow requires the `policy / policy`, `homebrew / homebrew`, and `cask` branch
+checks. Each run checks whether the PR is ready. If CI is still pending or a
+check has failed, the PR stays open. The next scheduled run or a manual
+dispatch checks it again and squash-merges only the verified proposal commit
+once GitHub reports the PR ready.
+
+The workflow recovers a branch created before an interrupted proposal by
+fast-forwarding it to `master` when it is an ancestor of `master` and has no
+open PR. If a check fails, inspect the proposal's CI run before retrying.
 
 Run the updater tests from the tap root with
 `python3 -B -m unittest discover -s tests`. To check the current releases

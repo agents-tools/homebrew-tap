@@ -212,11 +212,15 @@ def signed_by_app(commit, bot):
 def verify_existing_branch(base, head, bot):
     comparison = api(f"repos/{TAP}/compare/{base}...{head}?per_page=100")
     commits = comparison["commits"]
+    if (comparison["status"] == "behind" and comparison["merge_base_commit"]["sha"] == head
+            and comparison["ahead_by"] == 0 and not commits):
+        return False
     require(commits and len(commits) == comparison["ahead_by"]
             and all(signed_by_app(commit, bot) for commit in commits),
             f"Unexpected commit on {BRANCH}")
     require(all(file["filename"] in (FORMULA, CASK) and file["status"] == "modified"
                 for file in comparison["files"]), f"Unexpected files on {BRANCH}")
+    return True
 
 
 def current_pull(head, bot):
@@ -231,12 +235,7 @@ def current_pull(head, bot):
             and pull["head"]["repo"]["full_name"] == TAP
             and pull["base"]["ref"] == BASE and pull["base"]["repo"]["full_name"] == TAP
             and not pull["draft"], f"Unexpected open pull request for {BRANCH}")
-    auto_merge = pull["auto_merge"]
-    require(not auto_merge or (auto_merge["enabled_by"]["login"] == bot
-                               and auto_merge["merge_method"] == "squash"
-                               and auto_merge["commit_title"] == TITLE
-                               and not auto_merge["commit_message"]),
-            "The proposal has unexpected auto-merge settings")
+    require(not pull["auto_merge"], "The proposal has a persistent auto-merge request")
     return pull
 
 
@@ -263,9 +262,50 @@ def create_commit(expected_head, edits, bot):
     return commit
 
 
-def merge_command(number, *options):
-    subprocess.run(["gh", "pr", "merge", str(number), "--repo", TAP, *options],
+def pull_merge_state(number, base, head, bot):
+    pull = graphql(
+        """
+        query ($number: Int!) {
+          repository(owner: "agents-tools", name: "homebrew-tap") {
+            pullRequest(number: $number) {
+              state
+              isDraft
+              author { login __typename }
+              baseRef { name target { oid } }
+              headRef { name target { oid } }
+              headRepository { nameWithOwner }
+              autoMergeRequest { enabledAt }
+              mergeStateStatus
+            }
+          }
+        }
+        """,
+        number=number,
+    )["repository"]["pullRequest"]
+    require(pull and pull["state"] == "OPEN" and not pull["isDraft"]
+            and pull["author"] == {"login": bot, "__typename": "Bot"}
+            and pull["baseRef"] == {"name": BASE, "target": {"oid": base}}
+            and pull["headRef"] == {"name": BRANCH, "target": {"oid": head}}
+            and pull["headRepository"] == {"nameWithOwner": TAP}
+            and not pull["autoMergeRequest"],
+            f"Proposal #{number} or its refs changed. Retry the workflow.")
+    return pull["mergeStateStatus"]
+
+
+def merge_if_ready(number, base, head, desired, bot):
+    state = pull_merge_state(number, base, head, bot)
+    if state != "CLEAN":
+        print(f"{TAP}#{number} at {head} is {state}. The next workflow run will recheck it.")
+        return
+    require_checks()
+    require(verify_existing_branch(base, head, bot) and package_files(head) == desired,
+            f"Proposal #{number} does not match the verified package updates")
+    require(pull_merge_state(number, base, head, bot) == "CLEAN",
+            f"Proposal #{number} is no longer ready to merge. Retry the workflow.")
+    subprocess.run(["gh", "pr", "merge", str(number), "--repo", TAP, "--squash",
+                    "--match-head-commit", head, "--subject", TITLE, "--body", ""],
                    check=True, timeout=90)
+    print(f"Squash-merged {TAP}#{number} at {head}")
 
 
 def propose(plan_path, bot):
@@ -280,18 +320,21 @@ def propose(plan_path, bot):
     pull = current_pull(head, bot)
 
     proposed = current
+    changed_ref = "A proposal ref changed during preparation. Retry the workflow."
     if head and head != base:
-        verify_existing_branch(base, head, bot)
-        proposed = package_files(head)
-        require(render(proposed, releases) == desired,
-                "The proposal branch contains packaging changes outside the release pins")
+        if verify_existing_branch(base, head, bot):
+            proposed = package_files(head)
+            require(render(proposed, releases) == desired,
+                    "The proposal branch contains packaging changes outside the release pins")
+        else:
+            require(not pull, "An open proposal points to a previous default-branch commit")
+            require(heads() == (base, head), changed_ref)
+            api(f"repos/{TAP}/git/refs/heads/{BRANCH}", method="PATCH",
+                payload={"sha": base, "force": False})
+            head = base
     edits = {path: source for path, source in desired.items() if proposed[path] != source}
     if edits:
-        changed_ref = "A proposal ref changed during preparation. Retry the workflow."
         require(heads() == (base, head), changed_ref)
-        if pull and pull["auto_merge"]:
-            merge_command(pull["number"], "--disable-auto")
-            require(heads() == (base, head), changed_ref)
         if not head:
             api(f"repos/{TAP}/git/refs", method="POST",
                 payload={"ref": f"refs/heads/{BRANCH}", "sha": base})
@@ -316,11 +359,7 @@ def propose(plan_path, bot):
         pull = current_pull(head, bot)
         require(pull, "The App's updated pull request could not be verified")
 
-    if not pull["auto_merge"]:
-        require(heads() == (base, head), "A proposal ref changed before enabling auto-merge.")
-        merge_command(pull["number"], "--auto", "--squash", "--match-head-commit", head,
-                      "--subject", TITLE, "--body", "")
-    print(f"Prepared {TAP}#{pull['number']} at {head} for squash merge")
+    merge_if_ready(pull["number"], base, head, desired, bot)
 
 
 def main():

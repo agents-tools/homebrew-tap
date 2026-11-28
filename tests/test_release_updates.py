@@ -106,31 +106,30 @@ class ProposalTests(unittest.TestCase):
         self.api = Mock()
         self.merge = Mock()
         self.commit = Mock(return_value=NEXT_HEAD)
-        self.verify = Mock()
+        self.verify = Mock(return_value=True)
         overrides = patch.multiple(
             updater, heads=self.heads, package_files=self.files, require_checks=Mock(),
-            current_pull=self.pull, api=self.api, merge_command=self.merge,
+            current_pull=self.pull, api=self.api, merge_if_ready=self.merge,
             create_commit=self.commit, verify_existing_branch=self.verify,
         )
         overrides.start()
         self.addCleanup(overrides.stop)
 
-    def test_create_bootstrap_ref_signed_proposal_and_auto_merge(self):
-        self.heads.side_effect = [(BASE, None), (BASE, None), (BASE, NEXT_HEAD), (BASE, NEXT_HEAD)]
+    def test_create_bootstrap_ref_and_signed_proposal(self):
+        self.heads.side_effect = [(BASE, None), (BASE, None), (BASE, NEXT_HEAD)]
         self.files.return_value = PACKAGES
         self.pull.side_effect = [None, None, {"number": 7, "auto_merge": None}]
         updater.propose(self.plan, BOT)
         self.commit.assert_called_once_with(BASE, self.desired, BOT)
         self.assertEqual([request.kwargs["method"] for request in self.api.call_args_list], ["POST", "POST"])
         self.assertEqual(self.api.call_args_list[0].kwargs["payload"]["sha"], BASE)
-        self.merge.assert_called_once_with(7, "--auto", "--squash", "--match-head-commit", NEXT_HEAD,
-                                           "--subject", updater.TITLE, "--body", "")
+        self.merge.assert_called_once_with(7, BASE, NEXT_HEAD, self.desired, BOT)
 
-    def test_identical_proposal_keeps_branch_pull_and_auto_merge(self):
+    def test_reconcile_existing_proposal_without_editing_it(self):
         self.heads.return_value = (BASE, HEAD)
         self.files.side_effect = [PACKAGES, self.desired]
         self.pull.return_value = {
-            "number": 7, "auto_merge": {"merge_method": "squash"},
+            "number": 7, "auto_merge": None,
             "body": ("Verified published package updates. GitHub requires the tap checks before merging.\n\n"
                      f"- [`{updater.CLI}` 0.3.0](https://github.com/{updater.CLI}/releases/tag/0.3.0) "
                      f"with SHA-256 `{NEW_DIGEST}`\n"
@@ -142,21 +141,39 @@ class ProposalTests(unittest.TestCase):
         self.verify.assert_called_once_with(BASE, HEAD, BOT)
         self.commit.assert_not_called()
         self.api.assert_not_called()
-        self.merge.assert_not_called()
+        self.merge.assert_called_once_with(7, BASE, HEAD, self.desired, BOT)
 
     def test_supersede_existing_proposal_without_resetting_branch(self):
         older = updater.render(PACKAGES, releases("0.2.1", "c" * 64))
-        self.heads.side_effect = [(BASE, HEAD), (BASE, HEAD), (BASE, HEAD), (BASE, NEXT_HEAD), (BASE, NEXT_HEAD)]
+        self.heads.side_effect = [(BASE, HEAD), (BASE, HEAD), (BASE, NEXT_HEAD)]
         self.files.side_effect = [PACKAGES, older]
         pull = {"number": 7, "auto_merge": None, "title": updater.TITLE, "body": "previous release"}
-        self.pull.side_effect = [{**pull, "auto_merge": {"merge_method": "squash"}}, pull, pull]
+        self.pull.return_value = pull
         updater.propose(self.plan, BOT)
         self.verify.assert_called_once_with(BASE, HEAD, BOT)
         self.commit.assert_called_once_with(HEAD, self.desired, BOT)
         self.assertEqual(self.api.call_args.kwargs["method"], "PATCH")
-        self.assertEqual(self.merge.call_args_list[0].args, (7, "--disable-auto"))
-        self.assertEqual(self.merge.call_args_list[1].args[1:5],
-                         ("--auto", "--squash", "--match-head-commit", NEXT_HEAD))
+        self.merge.assert_called_once_with(7, BASE, NEXT_HEAD, self.desired, BOT)
+
+    def test_fast_forward_interrupted_bootstrap_ref_without_force(self):
+        self.heads.side_effect = [(BASE, HEAD), (BASE, HEAD), (BASE, BASE), (BASE, NEXT_HEAD)]
+        self.files.return_value = PACKAGES
+        self.pull.side_effect = [None, None, {"number": 7, "auto_merge": None}]
+        self.verify.return_value = False
+        updater.propose(self.plan, BOT)
+        self.api.assert_any_call(f"repos/{updater.TAP}/git/refs/heads/{updater.BRANCH}",
+                                 method="PATCH", payload={"sha": BASE, "force": False})
+        self.commit.assert_called_once_with(BASE, self.desired, BOT)
+
+    def test_never_fast_forward_a_ref_with_an_open_proposal(self):
+        self.heads.return_value = (BASE, HEAD)
+        self.files.return_value = PACKAGES
+        self.pull.return_value = {"number": 7}
+        self.verify.return_value = False
+        with self.assertRaisesRegex(ValueError, "previous default-branch"):
+            updater.propose(self.plan, BOT)
+        self.api.assert_not_called()
+        self.commit.assert_not_called()
 
     def test_ref_changes_stop_the_proposal(self):
         self.heads.side_effect = [(BASE, None), (BASE, HEAD)]
@@ -169,7 +186,81 @@ class ProposalTests(unittest.TestCase):
         self.merge.assert_not_called()
 
 
+class MergeTests(unittest.TestCase):
+    def setUp(self):
+        self.desired = updater.render(PACKAGES, releases())
+        self.pull = {
+            "state": "OPEN",
+            "isDraft": False,
+            "author": {"login": BOT, "__typename": "Bot"},
+            "baseRef": {"name": updater.BASE, "target": {"oid": BASE}},
+            "headRef": {"name": updater.BRANCH, "target": {"oid": HEAD}},
+            "headRepository": {"nameWithOwner": updater.TAP},
+            "autoMergeRequest": None,
+            "mergeStateStatus": "CLEAN",
+        }
+        self.graphql = Mock(return_value={"repository": {"pullRequest": self.pull}})
+        self.verify = Mock(return_value=True)
+        self.files = Mock(return_value=self.desired)
+        self.run = Mock()
+        overrides = patch.multiple(
+            updater, graphql=self.graphql, require_checks=Mock(),
+            verify_existing_branch=self.verify, package_files=self.files,
+        )
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        command = patch.object(updater.subprocess, "run", self.run)
+        command.start()
+        self.addCleanup(command.stop)
+
+    def test_blocked_or_failing_checks_defer_the_merge(self):
+        for state in ("BLOCKED", "UNSTABLE", "UNKNOWN"):
+            with self.subTest(state=state):
+                self.pull["mergeStateStatus"] = state
+                updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
+        self.verify.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_successful_checks_merge_only_the_revalidated_head(self):
+        updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
+        self.assertEqual(self.graphql.call_count, 2)
+        self.verify.assert_called_once_with(BASE, HEAD, BOT)
+        self.files.assert_called_once_with(HEAD)
+        self.run.assert_called_once_with(
+            ["gh", "pr", "merge", "7", "--repo", updater.TAP, "--squash",
+             "--match-head-commit", HEAD, "--subject", updater.TITLE, "--body", ""],
+            check=True, timeout=90,
+        )
+
+    def test_base_or_head_movement_during_verification_prevents_merge(self):
+        for moved_ref in ("baseRef", "headRef"):
+            with self.subTest(moved_ref=moved_ref):
+                moved = {**self.pull, moved_ref: {**self.pull[moved_ref], "target": {"oid": NEXT_HEAD}}}
+                self.graphql.side_effect = [
+                    {"repository": {"pullRequest": self.pull}},
+                    {"repository": {"pullRequest": moved}},
+                ]
+                with self.assertRaisesRegex(ValueError, "refs changed"):
+                    updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
+        self.run.assert_not_called()
+
+    def test_foreign_package_edits_stop_a_ready_merge(self):
+        self.files.return_value = PACKAGES
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
+        self.run.assert_not_called()
+
+
 class GitHubGuardTests(unittest.TestCase):
+    def test_only_empty_ancestor_branch_is_safe_to_fast_forward(self):
+        comparison = {"status": "behind", "merge_base_commit": {"sha": HEAD},
+                      "ahead_by": 0, "commits": []}
+        with patch.object(updater, "api", return_value=comparison):
+            self.assertFalse(updater.verify_existing_branch(BASE, HEAD, BOT))
+            comparison.update({"status": "diverged", "merge_base_commit": {"sha": "4" * 40}})
+            with self.assertRaisesRegex(ValueError, "Unexpected commit"):
+                updater.verify_existing_branch(BASE, HEAD, BOT)
+
     def test_reject_missing_required_cask_check(self):
         records = [{"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": context, "integration_id": 15368}

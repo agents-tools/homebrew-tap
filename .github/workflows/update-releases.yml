@@ -36,7 +36,7 @@ jobs:
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-      - name: Propose package updates
+      - name: Reconcile the package update pull request
         if: steps.releases.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.automation.outputs.token }}

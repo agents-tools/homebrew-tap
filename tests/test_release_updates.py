@@ -12,7 +12,8 @@ NEW_DIGEST = "b" * 64
 BASE = "1" * 40
 HEAD = "2" * 40
 NEXT_HEAD = "3" * 40
-BOT = "tap-updater[bot]"
+APP_SLUG = "tap-updater"
+BOT = f"{APP_SLUG}[bot]"
 PACKAGES = {
     updater.FORMULA: f'  url "{updater.CLI_URL}0.2.0.tar.gz"\n  sha256 "{OLD_DIGEST}"\n  license "MIT"\n',
     updater.CASK: f'  version "0.2.0"\n  sha256 "{OLD_DIGEST}"\n  url "{updater.CASK_URL}"\n',
@@ -192,7 +193,7 @@ class MergeTests(unittest.TestCase):
         self.pull = {
             "state": "OPEN",
             "isDraft": False,
-            "author": {"login": BOT, "__typename": "Bot"},
+            "author": {"login": APP_SLUG, "__typename": "Bot"},
             "baseRef": {"name": updater.BASE, "target": {"oid": BASE}},
             "headRef": {"name": updater.BRANCH, "target": {"oid": HEAD}},
             "headRepository": {"nameWithOwner": updater.TAP},
@@ -240,6 +241,14 @@ class MergeTests(unittest.TestCase):
                     {"repository": {"pullRequest": self.pull}},
                     {"repository": {"pullRequest": moved}},
                 ]
+                with self.assertRaisesRegex(ValueError, "refs changed"):
+                    updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
+        self.run.assert_not_called()
+
+    def test_wrong_app_or_human_author_stops_a_ready_merge(self):
+        for login, kind in (("another-app", "Bot"), (APP_SLUG, "User")):
+            with self.subTest(login=login, kind=kind):
+                self.pull["author"] = {"login": login, "__typename": kind}
                 with self.assertRaisesRegex(ValueError, "refs changed"):
                     updater.merge_if_ready(7, BASE, HEAD, self.desired, BOT)
         self.run.assert_not_called()

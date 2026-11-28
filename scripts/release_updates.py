@@ -282,8 +282,10 @@ def pull_merge_state(number, base, head, bot):
         """,
         number=number,
     )["repository"]["pullRequest"]
+    # GraphQL Bot logins omit the [bot] suffix used by REST.
+    author = {"login": bot.removesuffix("[bot]"), "__typename": "Bot"}
     require(pull and pull["state"] == "OPEN" and not pull["isDraft"]
-            and pull["author"] == {"login": bot, "__typename": "Bot"}
+            and pull["author"] == author
             and pull["baseRef"] == {"name": BASE, "target": {"oid": base}}
             and pull["headRef"] == {"name": BRANCH, "target": {"oid": head}}
             and pull["headRepository"] == {"nameWithOwner": TAP}

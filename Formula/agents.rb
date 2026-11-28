@@ -16,8 +16,7 @@ class Agents < Formula
 
   test do
     assert_equal "agents #{version}", shell_output("#{bin}/agents --version").strip
-    assert_match "Manage agent skills and instructions from declared sources.",
-                 shell_output("#{bin}/agents --help")
+    assert_match "--scope", shell_output("#{bin}/agents skills list --help")
     unknown = shell_output("#{bin}/agents unknown-command --help 2>&1", 64)
     assert_match "Unknown command 'unknown-command'", unknown
   end

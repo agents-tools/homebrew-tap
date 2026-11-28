@@ -17,6 +17,7 @@
   <a href="#overview">Overview</a> ·
   <a href="#quick-look">Quick look</a> ·
   <a href="#install">Install</a> ·
+  <a href="#published-release-updates">Release updates</a> ·
   <a href="#formula-maintenance">Formula maintenance</a> ·
   <a href="#cask-maintenance">Cask maintenance</a> ·
   <a href="#contributing">Contributing</a> ·
@@ -69,6 +70,31 @@ brew install --HEAD agents-tools/tap/agents
 ```
 
 Both channels build the public [source repository](https://github.com/agents-tools/cli).
+
+## Published-release updates
+
+[Update published releases](.github/workflows/update-releases.yml) runs hourly
+and can be dispatched on `master`. It selects the highest published stable
+version of each package. For the CLI, it hashes the source tarball for the
+unprefixed release tag. For Agents App, it checks the published universal ZIP's
+GitHub asset digest against its companion checksum at the `v`-prefixed release
+tag. The workflow rejects downgrades and checksum changes to pinned versions.
+
+The tap's dedicated GitHub App is installed on this repository with **Contents**
+and **Pull requests** write access. A change uses the repository's
+`AUTOMATION_APP_CLIENT_ID` variable and `AUTOMATION_APP_PRIVATE_KEY` secret
+to create a short-lived token. The App prepares one pull request from
+`automation/published-release-updates` using GitHub-verified commits. The
+workflow checks that `policy / policy`, `homebrew / homebrew`, and `cask` are
+required before making a proposal. GitHub enforces the branch rules for squash
+auto-merge.
+
+Run the updater tests from the tap root with
+`python3 -B -m unittest discover -s tests`. To check the current releases
+without creating a proposal, authenticate GitHub CLI and run
+`python3 -B scripts/release_updates.py prepare /tmp/agents-tap-release-update.json`.
+The command prints the current comparison and writes a plan only when a package
+has an update.
 
 ## Formula maintenance
 

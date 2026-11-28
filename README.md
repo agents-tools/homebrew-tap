@@ -47,6 +47,9 @@ agents --version
 brew install --cask agents-tools/tap/agents-app
 ```
 
+The fully qualified install grants [Homebrew trust](https://docs.brew.sh/Tap-Trust)
+to the Agents App cask on Homebrew versions that require tap trust.
+
 Agents App requires macOS 15 (Sequoia) or later. The cask installs the universal
 app for Apple silicon and Intel. Open **Agents App** from Applications after
 installation.

@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 cask "agents-app" do
-  version "0.1.0"
-  sha256 "c7247d75ca0bfb815e33cbc60a2e4b693719cbb68e51c31faf882502a4db96ad"
+  version "0.1.1"
+  sha256 "c062e700be359fc9e306e1267b212e005263c73f3a443dc8d8dd4f6bf83df7d5"
 
   url "https://github.com/agents-tools/app/releases/download/v#{version}/Agents-App-#{version}-universal.zip"
   name "Agents App"

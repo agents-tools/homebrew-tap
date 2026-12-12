@@ -1,8 +1,8 @@
 class Agents < Formula
   desc "Install and update agent skills and instructions, resolved to exact versions"
   homepage "https://agents-tools.github.io/"
-  url "https://github.com/agents-tools/cli/archive/refs/tags/0.3.5.tar.gz"
-  sha256 "7677de452094e7748eeb5766748a4a04bbe06c25b41c96312361ea2cd65a9b9e"
+  url "https://github.com/agents-tools/cli/archive/refs/tags/0.3.6.tar.gz"
+  sha256 "11fa50c928b783fcef5edb5b06ac257989301145693699e540b6eb1835b2dbd5"
   license "MIT"
   head "https://github.com/agents-tools/cli.git", branch: "master"
 

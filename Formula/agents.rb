@@ -1,8 +1,8 @@
 class Agents < Formula
   desc "Install and update agent skills and instructions, resolved to exact versions"
   homepage "https://agents-tools.github.io/"
-  url "https://github.com/agents-tools/cli/archive/refs/tags/0.3.7.tar.gz"
-  sha256 "633ee75f862fbf55e670f50845c45c671b3930213046eaca0dd989638f015723"
+  url "https://github.com/agents-tools/cli/archive/refs/tags/0.3.8.tar.gz"
+  sha256 "e69701964d219ca7b5826aad4ec719f16e37e2aa9449d9e004a1a162b7c22628"
   license "MIT"
   head "https://github.com/agents-tools/cli.git", branch: "master"
 
@@ -16,7 +16,7 @@ class Agents < Formula
 
   test do
     assert_equal "agents #{version}", shell_output("#{bin}/agents --version").strip
-    assert_match "--scope", shell_output("#{bin}/agents skills list --help")
+    assert_match "--scope", shell_output("#{bin}/agents skill list --help")
     unknown = shell_output("#{bin}/agents unknown-command --help 2>&1", 64)
     assert_match "Unknown command 'unknown-command'", unknown
   end

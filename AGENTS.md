@@ -19,6 +19,6 @@ and inherited [contributing guide](https://github.com/agents-tools/.github/blob/
   `policy / policy` and `homebrew / homebrew`. Confirm those exact contexts on
   the candidate's real CI runs before required-check activation.
 - Render and check the committed social preview locally with the
-  [github-readme-design toolchain](https://github.com/showxu/skills/blob/master/skills/github-readme-design/references/renderers.md)
+  local `github-readme-design` toolchain
   and the `agents-tools/.github` standard inputs. Follow the README's local
   validation instructions and commit reviewed assets.

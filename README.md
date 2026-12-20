@@ -74,34 +74,26 @@ Both channels build the public [source repository](https://github.com/agents-too
 ## Published-release updates
 
 [Update published releases](.github/workflows/update-releases.yml) runs hourly
-and can be dispatched on `master`. It selects the highest published stable
-version of each package. For the CLI, it hashes the source tarball for the
-unprefixed release tag. For Agents App, it checks the published universal ZIP's
-GitHub asset digest against its companion checksum at the `v`-prefixed release
-tag. The workflow rejects downgrades and checksum changes to pinned versions.
+and can be dispatched on `master` using a four-stage pull-based pipeline
+(`discover → stage → verify → propose`):
 
-Install the tap's dedicated GitHub App on this repository with **Contents**
-and **Pull requests** write access. Configure the repository's
-`AUTOMATION_APP_CLIENT_ID` variable and `AUTOMATION_APP_PRIVATE_KEY` secret
-before the first package update. A release change uses these credentials to
-create a short-lived token. The App prepares one pull request from
-`automation/published-release-updates` using GitHub-verified commits. The
-workflow requires the `policy / policy`, `homebrew / homebrew`, and `cask` branch
-checks. Each run checks whether the PR is ready. If CI is still pending or a
-check has failed, the PR stays open. The next scheduled run or a manual
-dispatch checks it again and squash-merges only the verified proposal commit
-once GitHub reports the PR ready.
-
-The workflow recovers a branch created before an interrupted proposal by
-fast-forwarding it to `master` when it is an ancestor of `master` and has no
-open PR. If a check fails, inspect the proposal's CI run before retrying.
+1. `discover` (read-only `GITHUB_TOKEN`) queries upstream `agents-tools/cli`
+   and `agents-tools/app` stable releases (treating zero published releases as
+   a clean no-op).
+2. `stage` (read-only) renders candidate `Formula/agents.rb` and
+   `Casks/agents-app.rb` files into an artifact.
+3. `verify` (read-only macOS runner) runs `brew style`, `brew audit --strict`,
+   `brew install`/`brew test`, and cask `codesign --verify` before any write
+   credential is minted.
+4. `propose` (default branch only, after `verify` succeeds) mints a short-lived
+   token for the repository-scoped `agents-tools-tap-updater` App
+   (`contents: write`, `pull_requests: write`), opens or updates the proposal
+   PR, and enables auto-merge (`gh pr merge --auto --squash --subject ... --body ''`).
 
 Run the updater tests from the tap root with
-`python3 -B -m unittest discover -s tests`. To check the current releases
-without creating a proposal, authenticate GitHub CLI and run
-`python3 -B scripts/release_updates.py prepare /tmp/agents-tap-release-update.json`.
-The command prints the current comparison and writes a plan only when a package
-has an update.
+`python3 -B -m unittest discover -s tests`. To inspect upstream releases without
+mutating anything, run
+`python3 -B scripts/release_updates.py discover /tmp/agents-tap-release-update.json`.
 
 ## Formula maintenance
 
@@ -168,7 +160,7 @@ rmdir "$appdir"
 
 Render and check the committed
 [social preview](.github/assets/social-preview/social-preview.png) locally with
-the [github-readme-design toolchain](https://github.com/showxu/skills/blob/master/skills/github-readme-design/references/renderers.md).
+the local `github-readme-design` toolchain.
 Use the `agents-tools/.github` standard's `DESIGN.md`, `.github/design/fonts`,
 `profile/catalog.json` and light-page icon at `profile/assets/icon.png`, with
 repository selector `homebrew-tap`. Follow the toolchain's documented render

@@ -5,40 +5,151 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: update-published-releases
   cancel-in-progress: false
 
 jobs:
-  update:
-    if: github.repository == 'agents-tools/homebrew-tap' && github.ref == 'refs/heads/master'
+  discover:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.releases.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests
-      - name: Verify published releases
+      - name: Discover published releases
         id: releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/release_updates.py prepare "$RUNNER_TEMP/release-update.json"
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          TAP_REPOSITORY: ${{ github.repository }}
+        run: python3 -B scripts/release_updates.py discover "$RUNNER_TEMP/release-update.json"
+      - name: Upload discovery plan
+        if: steps.releases.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tap-release-plan
+          path: ${{ runner.temp }}/release-update.json
+          retention-days: 1
+          if-no-files-found: error
+
+  stage:
+    needs: discover
+    if: needs.discover.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tap-release-plan
+          path: ${{ runner.temp }}
+      - name: Stage candidate tap files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          TAP_REPOSITORY: ${{ github.repository }}
+        run: python3 -B scripts/release_updates.py stage "$RUNNER_TEMP/release-update.json" "$RUNNER_TEMP/staged"
+      - name: Upload staged candidate
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tap-staged-candidate
+          path: ${{ runner.temp }}/staged
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    needs: [discover, stage]
+    if: needs.discover.outputs.changed == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_FROM_API: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tap-staged-candidate
+          path: ${{ runner.temp }}/staged
+      - name: Verify staged Formula and Cask read-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R "$RUNNER_TEMP/staged/." .
+          tap_owner="${GITHUB_REPOSITORY%%/*}"
+          tap_ns="${tap_owner}/tap"
+          tap_dir="$(brew --repository)/Library/Taps/${tap_owner}/homebrew-tap"
+          mkdir -p "$(dirname "$tap_dir")"
+          ln -s "$PWD" "$tap_dir"
+          trap 'rm -f "$tap_dir"' EXIT
+          shopt -s nullglob
+          for formula in Formula/*.rb; do
+            name="$(basename "$formula" .rb)"
+            brew style "$tap_ns/$name"
+            brew audit --strict "$tap_ns/$name"
+            brew install --build-from-source "$tap_ns/$name"
+            brew test "$tap_ns/$name"
+          done
+          for cask in Casks/*.rb; do
+            name="$(basename "$cask" .rb)"
+            appdir="$(mktemp -d)"
+            brew style "$cask"
+            if brew command trust >/dev/null 2>&1; then
+              brew trust --cask "$tap_ns/$name"
+            fi
+            brew install --cask --appdir="$appdir" "$tap_ns/$name"
+            codesign --verify --deep --strict "$appdir/Agents App.app"
+            rm -rf "$appdir"
+          done
+
+  propose:
+    needs: [discover, stage, verify]
+    if: github.ref == 'refs/heads/master' && needs.discover.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tap-release-plan
+          path: ${{ runner.temp }}
       - name: Create tap update token
         id: automation
-        if: steps.releases.outputs.changed == 'true'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-      - name: Reconcile the package update pull request
-        if: steps.releases.outputs.changed == 'true'
+      - name: Reconcile proposal PR and enable auto-merge
         env:
           GH_TOKEN: ${{ steps.automation.outputs.token }}
           APP_SLUG: ${{ steps.automation.outputs.app-slug }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          TAP_REPOSITORY: ${{ github.repository }}
         run: python3 -B scripts/release_updates.py propose "$RUNNER_TEMP/release-update.json"

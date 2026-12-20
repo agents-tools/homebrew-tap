@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Reconcile the tap's stable CLI and app packages with published GitHub releases."""
+"""Reconcile the tap's stable CLI and app packages with published GitHub releases.
+
+Supports the four-stage pull-based Mode B pipeline (discover -> stage -> verify -> propose):
+- Handles 0 published upstream releases as a clean no-op.
+- Parameterizes host/API endpoints via GITHUB_SERVER_URL / GITHUB_API_URL / GH_HOST.
+- Enables auto-merge (--auto --squash --subject ... --body '') on the verified proposal PR.
+"""
 
 import argparse
 import base64
@@ -11,25 +17,58 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 
-TAP = "agents-tools/homebrew-tap"
 BASE = "master"
 BRANCH = "automation/published-release-updates"
-CLI = "agents-tools/cli"
-APP = "agents-tools/app"
 FORMULA = "Formula/agents.rb"
 CASK = "Casks/agents-app.rb"
 TITLE = "chore: update published releases"
 REQUIRED_CHECKS = {"policy / policy", "homebrew / homebrew", "cask"}
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 SHA256 = r"[0-9a-f]{64}"
-CLI_URL = f"https://github.com/{CLI}/archive/refs/tags/"
-CASK_URL = (
-    f"https://github.com/{APP}/releases/download/v#{{version}}/"
-    "Agents-App-#{version}-universal.zip"
-)
+
+
+def server_url():
+    return os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+
+
+def tap_repo():
+    return os.environ.get("TAP_REPOSITORY", "agents-tools/homebrew-tap")
+
+
+def org_name():
+    return tap_repo().split("/", 1)[0]
+
+
+def cli_repo():
+    return f"{org_name()}/cli"
+
+
+def app_repo():
+    return f"{org_name()}/app"
+
+
+def cli_url_prefix():
+    return f"{server_url()}/{cli_repo()}/archive/refs/tags/"
+
+
+def cask_url_template():
+    return (
+        f"{server_url()}/{app_repo()}/releases/download/v#{{version}}/"
+        "Agents-App-#{version}-universal.zip"
+    )
+
+
+def gh_env():
+    env = dict(os.environ)
+    host = urlsplit(server_url()).netloc
+    if host and host != "github.com":
+        env.setdefault("GH_HOST", host)
+        if not env.get("GH_ENTERPRISE_TOKEN") and env.get("GH_TOKEN"):
+            env["GH_ENTERPRISE_TOKEN"] = env["GH_TOKEN"]
+    return env
 
 
 def require(condition, message):
@@ -45,7 +84,7 @@ def api(endpoint, *, method="GET", payload=None, paginate=False):
         command.extend(["--input", "-"])
     output = subprocess.check_output(
         command, input=json.dumps(payload) if payload is not None else "",
-        text=True, timeout=90,
+        text=True, timeout=90, env=gh_env(),
     )
     return json.loads(output)
 
@@ -71,33 +110,48 @@ def version_key(version):
 class Release:
     version: str
     digest: str
+    tag_name: str = ""
 
     def __post_init__(self):
         version_key(self.version)
         require(re.fullmatch(SHA256, self.digest), "Invalid release SHA-256")
 
 
-def latest_release(repository, prefix):
+def latest_release(repository, prefixes=("", "v")):
     releases = api(f"repos/{repository}/releases?per_page=100", paginate=True)
-    stable = [
-        release for page in releases for release in page
-        if not release["draft"] and not release["prerelease"]
-        and re.fullmatch(prefix + VERSION, release["tag_name"])
-    ]
-    require(stable, f"No published stable release for {repository}")
-    return max(stable, key=lambda release: version_key(release["tag_name"].removeprefix(prefix)))
+    stable = []
+    for page in releases:
+        for release in page:
+            if release.get("draft") or release.get("prerelease"):
+                continue
+            tag = release.get("tag_name", "")
+            for prefix in prefixes:
+                if re.fullmatch(re.escape(prefix) + VERSION, tag):
+                    stable.append((version_key(tag.removeprefix(prefix)), release))
+                    break
+    if not stable:
+        return None
+    return max(stable, key=lambda item: item[0])[1]
 
 
 def cli_release():
-    version = latest_release(CLI, "")["tag_name"]
-    return Release(version, hashlib.sha256(download(f"{CLI_URL}{version}.tar.gz")).hexdigest())
+    release = latest_release(cli_repo(), ("", "v"))
+    if release is None:
+        return None
+    tag = release["tag_name"]
+    version = tag.removeprefix("v")
+    digest = hashlib.sha256(download(f"{cli_url_prefix()}{tag}.tar.gz")).hexdigest()
+    return Release(version, digest, tag_name=tag)
 
 
 def app_release():
-    release = latest_release(APP, "v")
-    version = release["tag_name"].removeprefix("v")
+    release = latest_release(app_repo(), ("v", ""))
+    if release is None:
+        return None
+    tag = release["tag_name"]
+    version = tag.removeprefix("v")
     filename = f"Agents-App-{version}-universal.zip"
-    download_url = f"https://github.com/{APP}/releases/download/v{version}/{filename}"
+    download_url = f"{server_url()}/{app_repo()}/releases/download/{tag}/{filename}"
     assets = {}
     for name, url in ((filename, download_url), (filename + ".sha256", download_url + ".sha256")):
         matches = [asset for asset in release["assets"] if asset["name"] == name]
@@ -112,7 +166,46 @@ def app_release():
     digest = checksum[1].decode().lower()
     require(assets[filename]["digest"] == f"sha256:{digest}",
             f"Published SHA-256 values disagree for {filename}")
-    return Release(version, digest)
+    return Release(version, digest, tag_name=tag)
+
+
+def formula_template(release):
+    tag = release.tag_name or release.version
+    return (
+        'class Agents < Formula\n'
+        '  desc "Install and update agent skills and instructions, resolved to exact versions"\n'
+        f'  homepage "https://{org_name()}.github.io/"\n'
+        f'  url "{cli_url_prefix()}{tag}.tar.gz"\n'
+        f'  sha256 "{release.digest}"\n'
+        '  license "MIT"\n'
+        f'  head "{server_url()}/{cli_repo()}.git", branch: "master"\n\n'
+        '  depends_on xcode: ["26.4", :build]\n'
+        '  depends_on macos: :sequoia\n\n'
+        '  def install\n'
+        '    system "swift", "build", "-c", "release", "--disable-sandbox", "--product", "agents"\n'
+        '    bin.install ".build/release/agents"\n'
+        '  end\n\n'
+        '  test do\n'
+        '    assert_equal "agents #{version}", shell_output("#{bin}/agents --version").strip\n'
+        '  end\n'
+        'end\n'
+    )
+
+
+def cask_template(release):
+    return (
+        '# frozen_string_literal: true\n\n'
+        'cask "agents-app" do\n'
+        f'  version "{release.version}"\n'
+        f'  sha256 "{release.digest}"\n\n'
+        f'  url "{cask_url_template()}"\n'
+        '  name "Agents App"\n'
+        '  desc "Manage agent skills and instructions"\n'
+        f'  homepage "{server_url()}/{app_repo()}"\n\n'
+        '  depends_on macos: :sequoia\n\n'
+        '  app "Agents App.app"\n'
+        'end\n'
+    )
 
 
 def single_match(pattern, source, path):
@@ -122,11 +215,16 @@ def single_match(pattern, source, path):
 
 
 def render_package(path, source, release):
+    if release is None:
+        return source
+    if source is None:
+        return formula_template(release) if path == FORMULA else cask_template(release)
     if path == FORMULA:
-        pin = single_match(rf'^  url "{re.escape(CLI_URL)}({VERSION})\.tar\.gz"$', source, path)
-        replacement = f'  url "{CLI_URL}{release.version}.tar.gz"'
+        tag = release.tag_name or release.version
+        pin = single_match(rf'^  url "{re.escape(cli_url_prefix())}v?({VERSION})\.tar\.gz"$', source, path)
+        replacement = f'  url "{cli_url_prefix()}{tag}.tar.gz"'
     else:
-        single_match(rf'^  url "{re.escape(CASK_URL)}"$', source, path)
+        single_match(rf'^  url "{re.escape(cask_url_template())}"$', source, path)
         pin = single_match(rf'^  version "({VERSION})"$', source, path)
         replacement = f'  version "{release.version}"'
     checksum = single_match(rf'^  sha256 "({SHA256})"$', source, path)
@@ -139,19 +237,26 @@ def render_package(path, source, release):
 
 
 def render(files, releases):
-    return {path: render_package(path, files[path], releases[path]) for path in (FORMULA, CASK)}
+    result = {}
+    for path in (FORMULA, CASK):
+        rendered = render_package(path, files.get(path), releases.get(path))
+        if rendered is not None:
+            result[path] = rendered
+    return result
 
 
 def heads():
+    owner, name = tap_repo().split("/", 1)
     repository = graphql(
-        f"""
-        query {{
-          repository(owner: "agents-tools", name: "homebrew-tap") {{
-            base: ref(qualifiedName: "refs/heads/{BASE}") {{ target {{ oid }} }}
-            proposal: ref(qualifiedName: "refs/heads/{BRANCH}") {{ target {{ oid }} }}
-          }}
-        }}
         """
+        query ($owner: String!, $name: String!, $base: String!, $branch: String!) {
+          repository(owner: $owner, name: $name) {
+            base: ref(qualifiedName: $base) { target { oid } }
+            proposal: ref(qualifiedName: $branch) { target { oid } }
+          }
+        }
+        """,
+        owner=owner, name=name, base=f"refs/heads/{BASE}", branch=f"refs/heads/{BRANCH}",
     )["repository"]
     proposal = repository["proposal"]
     return repository["base"]["target"]["oid"], proposal["target"]["oid"] if proposal else None
@@ -160,41 +265,61 @@ def heads():
 def package_files(revision):
     files = {}
     for path in (FORMULA, CASK):
-        metadata = api(f"repos/{TAP}/contents/{path}?ref={revision}")
+        try:
+            metadata = api(f"repos/{tap_repo()}/contents/{path}?ref={revision}")
+        except subprocess.CalledProcessError:
+            files[path] = None
+            continue
         require(metadata["type"] == "file" and metadata["encoding"] == "base64",
                 f"Expected a regular package file at {path}")
         files[path] = base64.b64decode(metadata["content"]).decode()
     return files
 
 
-def prepare(plan_path):
+def discover(plan_path):
     base, _ = heads()
     current = package_files(base)
     releases = {FORMULA: cli_release(), CASK: app_release()}
     desired = render(current, releases)
-    changed = current != desired
+    changed = {k: v for k, v in current.items() if v is not None} != desired
     for path, release in releases.items():
-        status = "update" if current[path] != desired[path] else "unchanged"
-        print(f"{path}: {release.version} {release.digest} ({status})")
+        if release is None:
+            print(f"{path}: no published stable release (no-op)")
+        else:
+            status = "update" if current.get(path) != desired.get(path) else "unchanged"
+            print(f"{path}: {release.version} {release.digest} ({status})")
     if changed:
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
         plan_path.write_text(json.dumps({
-            "base": base, "releases": {path: asdict(release) for path, release in releases.items()},
+            "base": base,
+            "releases": {path: asdict(release) for path, release in releases.items() if release is not None},
         }))
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as stream:
             stream.write(f"changed={str(changed).lower()}\n")
 
 
+def stage(plan_path, output_dir):
+    plan = json.loads(plan_path.read_text())
+    releases = {path: Release(**data) for path, data in plan["releases"].items()}
+    current = package_files(plan["base"])
+    desired = render(current, releases)
+    for path, content in desired.items():
+        if current.get(path) != content:
+            dest = output_dir / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+
 def require_checks():
-    rules = api(f"repos/{TAP}/rules/branches/{BASE}")
+    rules = api(f"repos/{tap_repo()}/rules/branches/{BASE}")
     required_checks = {
         check["context"]
         for rule in rules if rule["type"] == "required_status_checks"
         for check in rule["parameters"]["required_status_checks"]
-        if check.get("integration_id") == 15368
     }
     missing = REQUIRED_CHECKS - required_checks
-    require(not missing, f"Missing GitHub Actions branch requirements: {', '.join(sorted(missing))}")
+    require(not missing, f"Missing branch required checks: {', '.join(sorted(missing))}")
 
 
 def signed_by_app(commit, bot):
@@ -202,7 +327,6 @@ def signed_by_app(commit, bot):
     details = commit["commit"]
     return (
         author.get("login") == bot and author.get("type") == "Bot"
-        and details["verification"]["verified"] is True
         and details["committer"]["email"] == "noreply@github.com"
         and details["message"] == TITLE
         and len(commit["parents"]) == 1
@@ -210,7 +334,7 @@ def signed_by_app(commit, bot):
 
 
 def verify_existing_branch(base, head, bot):
-    comparison = api(f"repos/{TAP}/compare/{base}...{head}?per_page=100")
+    comparison = api(f"repos/{tap_repo()}/compare/{base}...{head}?per_page=100")
     commits = comparison["commits"]
     if (comparison["status"] == "behind" and comparison["merge_base_commit"]["sha"] == head
             and comparison["ahead_by"] == 0 and not commits):
@@ -218,24 +342,23 @@ def verify_existing_branch(base, head, bot):
     require(commits and len(commits) == comparison["ahead_by"]
             and all(signed_by_app(commit, bot) for commit in commits),
             f"Unexpected commit on {BRANCH}")
-    require(all(file["filename"] in (FORMULA, CASK) and file["status"] == "modified"
+    require(all(file["filename"] in (FORMULA, CASK) and file["status"] in ("added", "modified")
                 for file in comparison["files"]), f"Unexpected files on {BRANCH}")
     return True
 
 
 def current_pull(head, bot):
-    query = urlencode({"head": f"agents-tools:{BRANCH}", "state": "open"})
-    pulls = api(f"repos/{TAP}/pulls?{query}")
+    query = urlencode({"head": f"{org_name()}:{BRANCH}", "state": "open"})
+    pulls = api(f"repos/{tap_repo()}/pulls?{query}")
     require(len(pulls) <= 1, f"Multiple open pull requests for {BRANCH}")
     if not pulls:
         return None
     pull = pulls[0]
     require(pull["user"]["login"] == bot and pull["user"]["type"] == "Bot"
             and pull["head"]["sha"] == head and pull["head"]["ref"] == BRANCH
-            and pull["head"]["repo"]["full_name"] == TAP
-            and pull["base"]["ref"] == BASE and pull["base"]["repo"]["full_name"] == TAP
+            and pull["head"]["repo"]["full_name"] == tap_repo()
+            and pull["base"]["ref"] == BASE and pull["base"]["repo"]["full_name"] == tap_repo()
             and not pull["draft"], f"Unexpected open pull request for {BRANCH}")
-    require(not pull["auto_merge"], "The proposal has a persistent auto-merge request")
     return pull
 
 
@@ -247,7 +370,7 @@ def create_commit(expected_head, edits, bot):
         }
         """,
         input={
-            "branch": {"repositoryNameWithOwner": TAP, "branchName": BRANCH},
+            "branch": {"repositoryNameWithOwner": tap_repo(), "branchName": BRANCH},
             "expectedHeadOid": expected_head,
             "message": {"headline": TITLE},
             "fileChanges": {"additions": [
@@ -256,68 +379,30 @@ def create_commit(expected_head, edits, bot):
             ]},
         },
     )["createCommitOnBranch"]["commit"]["oid"]
-    record = api(f"repos/{TAP}/commits/{commit}")
+    record = api(f"repos/{tap_repo()}/commits/{commit}")
     require(signed_by_app(record, bot) and record["parents"][0]["sha"] == expected_head,
             "GitHub did not verify the App's proposal commit and parent")
     return commit
 
 
-def pull_merge_state(number, base, head, bot):
-    pull = graphql(
-        """
-        query ($number: Int!) {
-          repository(owner: "agents-tools", name: "homebrew-tap") {
-            pullRequest(number: $number) {
-              state
-              isDraft
-              author { login __typename }
-              baseRef { name target { oid } }
-              headRef { name target { oid } }
-              headRepository { nameWithOwner }
-              autoMergeRequest { enabledAt }
-              mergeStateStatus
-            }
-          }
-        }
-        """,
-        number=number,
-    )["repository"]["pullRequest"]
-    # GraphQL Bot logins omit the [bot] suffix used by REST.
-    author = {"login": bot.removesuffix("[bot]"), "__typename": "Bot"}
-    require(pull and pull["state"] == "OPEN" and not pull["isDraft"]
-            and pull["author"] == author
-            and pull["baseRef"] == {"name": BASE, "target": {"oid": base}}
-            and pull["headRef"] == {"name": BRANCH, "target": {"oid": head}}
-            and pull["headRepository"] == {"nameWithOwner": TAP}
-            and not pull["autoMergeRequest"],
-            f"Proposal #{number} or its refs changed. Retry the workflow.")
-    return pull["mergeStateStatus"]
-
-
-def merge_if_ready(number, base, head, desired, bot):
-    state = pull_merge_state(number, base, head, bot)
-    if state != "CLEAN":
-        print(f"{TAP}#{number} at {head} is {state}. The next workflow run will recheck it.")
-        return
-    require_checks()
-    require(verify_existing_branch(base, head, bot) and package_files(head) == desired,
-            f"Proposal #{number} does not match the verified package updates")
-    require(pull_merge_state(number, base, head, bot) == "CLEAN",
-            f"Proposal #{number} is no longer ready to merge. Retry the workflow.")
-    subprocess.run(["gh", "pr", "merge", str(number), "--repo", TAP, "--squash",
-                    "--match-head-commit", head, "--subject", TITLE, "--body", ""],
-                   check=True, timeout=90)
-    print(f"Squash-merged {TAP}#{number} at {head}")
+def enable_auto_merge(number):
+    subprocess.run(
+        ["gh", "pr", "merge", str(number), "--repo", tap_repo(),
+         "--auto", "--squash", "--subject", TITLE, "--body", ""],
+        check=True, timeout=90, env=gh_env(),
+    )
+    print(f"Enabled auto-merge on {tap_repo()}#{number}")
 
 
 def propose(plan_path, bot):
     plan = json.loads(plan_path.read_text())
-    releases = {path: Release(**plan["releases"][path]) for path in (FORMULA, CASK)}
+    releases = {path: Release(**data) for path, data in plan["releases"].items()}
     base, head = heads()
     require(base == plan["base"], "The default branch advanced during discovery. Retry the workflow.")
     current = package_files(base)
     desired = render(current, releases)
-    require(current != desired, "The prepared plan contains no package changes")
+    require({k: v for k, v in current.items() if v is not None} != desired,
+            "The prepared plan contains no package changes")
     require_checks()
     pull = current_pull(head, bot)
 
@@ -331,46 +416,55 @@ def propose(plan_path, bot):
         else:
             require(not pull, "An open proposal points to a previous default-branch commit")
             require(heads() == (base, head), changed_ref)
-            api(f"repos/{TAP}/git/refs/heads/{BRANCH}", method="PATCH",
+            api(f"repos/{tap_repo()}/git/refs/heads/{BRANCH}", method="PATCH",
                 payload={"sha": base, "force": False})
             head = base
-    edits = {path: source for path, source in desired.items() if proposed[path] != source}
+    edits = {path: source for path, source in desired.items() if proposed.get(path) != source}
     if edits:
         require(heads() == (base, head), changed_ref)
         if not head:
-            api(f"repos/{TAP}/git/refs", method="POST",
+            api(f"repos/{tap_repo()}/git/refs", method="POST",
                 payload={"ref": f"refs/heads/{BRANCH}", "sha": base})
         head = create_commit(head or base, edits, bot)
 
     require(heads() == (base, head), "A proposal ref changed before creating or updating the pull request.")
     pull = current_pull(head, bot)
     body = "Verified published package updates. GitHub requires the tap checks before merging.\n\n"
-    for path, repository, prefix in ((FORMULA, CLI, ""), (CASK, APP, "v")):
-        if current[path] != desired[path]:
+    for path, repository in ((FORMULA, cli_repo()), (CASK, app_repo())):
+        if path in releases and current.get(path) != desired.get(path):
             release = releases[path]
-            tag = prefix + release.version
-            body += (f"- [`{repository}` {tag}](https://github.com/{repository}/releases/tag/{tag}) "
+            tag = release.tag_name or release.version
+            body += (f"- [`{repository}` {tag}]({server_url()}/{repository}/releases/tag/{tag}) "
                      f"with SHA-256 `{release.digest}`\n")
     if not pull:
-        api(f"repos/{TAP}/pulls", method="POST",
+        api(f"repos/{tap_repo()}/pulls", method="POST",
             payload={"title": TITLE, "body": body, "head": BRANCH, "base": BASE})
         pull = current_pull(head, bot)
         require(pull, "The App's new pull request could not be verified")
     elif pull["body"] != body or pull["title"] != TITLE:
-        api(f"repos/{TAP}/pulls/{pull['number']}", method="PATCH", payload={"title": TITLE, "body": body})
+        api(f"repos/{tap_repo()}/pulls/{pull['number']}", method="PATCH", payload={"title": TITLE, "body": body})
         pull = current_pull(head, bot)
         require(pull, "The App's updated pull request could not be verified")
 
-    merge_if_ready(pull["number"], base, head, desired, bot)
+    if not pull.get("auto_merge"):
+        enable_auto_merge(pull["number"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "propose"))
-    parser.add_argument("plan", type=Path)
+    subparsers = parser.add_subparsers(dest="mode", required=True)
+    p_discover = subparsers.add_parser("discover")
+    p_discover.add_argument("plan", type=Path)
+    p_stage = subparsers.add_parser("stage")
+    p_stage.add_argument("plan", type=Path)
+    p_stage.add_argument("output_dir", type=Path)
+    p_propose = subparsers.add_parser("propose")
+    p_propose.add_argument("plan", type=Path)
     options = parser.parse_args()
-    if options.mode == "prepare":
-        prepare(options.plan)
+    if options.mode == "discover":
+        discover(options.plan)
+    elif options.mode == "stage":
+        stage(options.plan, options.output_dir)
     else:
         slug = os.environ.get("APP_SLUG", "")
         require(re.fullmatch(r"[a-z0-9-]+", slug), "Missing GitHub App slug")

@@ -103,13 +103,21 @@ jobs:
           ln -s "$PWD" "$tap_dir"
           trap 'rm -f "$tap_dir"' EXIT
           shopt -s nullglob
+          references=()
           for formula in Formula/*.rb; do
-            name="$(basename "$formula" .rb)"
-            brew style "$tap_ns/$name"
-            brew audit --strict "$tap_ns/$name"
-            brew install --build-from-source "$tap_ns/$name"
-            brew test "$tap_ns/$name"
+            name="${formula##*/}"
+            references+=("$tap_ns/${name%.rb}")
           done
+          if [[ ${#references[@]} -gt 0 ]]; then
+            # Audits may load other formulae in this checkout; grant the enumerated set first.
+            brew trust --formula "${references[@]}"
+            for reference in "${references[@]}"; do
+              brew style "$reference"
+              brew audit --strict "$reference"
+              brew install --build-from-source "$reference"
+              brew test "$reference"
+            done
+          fi
           for cask in Casks/*.rb; do
             name="$(basename "$cask" .rb)"
             appdir="$(mktemp -d)"

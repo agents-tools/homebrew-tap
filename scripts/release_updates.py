@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Reconcile the tap's stable CLI and app packages with published GitHub releases.
+"""Reconcile the tap's stable formulae and cask with published GitHub releases.
 
-Supports the four-stage pull-based Mode B pipeline (discover -> stage -> verify -> propose):
+Supports the four-stage release pipeline (discover -> stage -> verify -> propose):
 - Handles 0 published upstream releases as a clean no-op.
 - Parameterizes host/API endpoints via GITHUB_SERVER_URL / GITHUB_API_URL / GH_HOST.
 - Enables auto-merge (--auto --squash --subject ... --body '') on the verified proposal PR.
@@ -22,8 +22,14 @@ from urllib.parse import urlencode, urlsplit
 
 BASE = "master"
 BRANCH = "automation/published-release-updates"
-FORMULA = "Formula/agents.rb"
-CASK = "Casks/agents-app.rb"
+FACET_FORMULA = "Formula/facet.rb"
+KAGO_FORMULA = "Formula/kago.rb"
+CASK = "Casks/facet.rb"
+FORMULAE = {
+    FACET_FORMULA: ("facet", "Configure coding agents and manage credentials and quotas"),
+    KAGO_FORMULA: ("kago", "Run coding agents in isolated Linux micro-VMs"),
+}
+PACKAGES = (*FORMULAE, CASK)
 TITLE = "chore: update published releases"
 REQUIRED_CHECKS = {"policy / policy", "homebrew / homebrew", "cask"}
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -35,29 +41,26 @@ def server_url():
 
 
 def tap_repo():
-    return os.environ.get("TAP_REPOSITORY", "agents-tools/homebrew-tap")
+    return os.environ.get("TAP_REPOSITORY", "kagome-sh/homebrew-tap")
 
 
 def org_name():
     return tap_repo().split("/", 1)[0]
 
 
-def cli_repo():
-    return f"{org_name()}/cli"
+def package_repo(path):
+    name = "app" if path == CASK else FORMULAE[path][0]
+    return f"{org_name()}/{name}"
 
 
-def app_repo():
-    return f"{org_name()}/app"
-
-
-def cli_url_prefix():
-    return f"{server_url()}/{cli_repo()}/archive/refs/tags/"
+def formula_url_prefix(path):
+    return f"{server_url()}/{package_repo(path)}/archive/refs/tags/"
 
 
 def cask_url_template():
     return (
-        f"{server_url()}/{app_repo()}/releases/download/v#{{version}}/"
-        "Agents-App-#{version}-universal.zip"
+        f"{server_url()}/{package_repo(CASK)}/releases/download/v#{{version}}/"
+        "Facet-#{version}-universal.zip"
     )
 
 
@@ -134,24 +137,24 @@ def latest_release(repository, prefixes=("", "v")):
     return max(stable, key=lambda item: item[0])[1]
 
 
-def cli_release():
-    release = latest_release(cli_repo(), ("", "v"))
+def formula_release(path):
+    release = latest_release(package_repo(path))
     if release is None:
         return None
     tag = release["tag_name"]
     version = tag.removeprefix("v")
-    digest = hashlib.sha256(download(f"{cli_url_prefix()}{tag}.tar.gz")).hexdigest()
+    digest = hashlib.sha256(download(f"{formula_url_prefix(path)}{tag}.tar.gz")).hexdigest()
     return Release(version, digest, tag_name=tag)
 
 
 def app_release():
-    release = latest_release(app_repo(), ("v", ""))
+    release = latest_release(package_repo(CASK), ("v",))
     if release is None:
         return None
     tag = release["tag_name"]
     version = tag.removeprefix("v")
-    filename = f"Agents-App-{version}-universal.zip"
-    download_url = f"{server_url()}/{app_repo()}/releases/download/{tag}/{filename}"
+    filename = f"Facet-{version}-universal.zip"
+    download_url = f"{server_url()}/{package_repo(CASK)}/releases/download/{tag}/{filename}"
     assets = {}
     for name, url in ((filename, download_url), (filename + ".sha256", download_url + ".sha256")):
         matches = [asset for asset in release["assets"] if asset["name"] == name]
@@ -169,24 +172,35 @@ def app_release():
     return Release(version, digest, tag_name=tag)
 
 
-def formula_template(release):
+def formula_template(path, release):
+    name, description = FORMULAE[path]
     tag = release.tag_name or release.version
+    head = f'  head "{server_url()}/{package_repo(path)}.git", branch: "master"\n' if path == FACET_FORMULA else ""
+    build_dependency = '  depends_on "openssl@3"\n' if path == KAGO_FORMULA else ""
+    build_environment = '    ENV["OPENSSL_DIR"] = Formula["openssl@3"].opt_prefix\n' if path == KAGO_FORMULA else ""
+    command = (
+        '    assert_equal "facet #{version}", shell_output("#{bin}/facet --version").strip\n'
+        if path == FACET_FORMULA
+        else '    assert_match "USAGE: kago", shell_output("#{bin}/kago --help")\n'
+    )
     return (
-        'class Agents < Formula\n'
-        '  desc "Install and update agent skills and instructions, resolved to exact versions"\n'
-        f'  homepage "https://{org_name()}.github.io/"\n'
-        f'  url "{cli_url_prefix()}{tag}.tar.gz"\n'
+        f'class {name.capitalize()} < Formula\n'
+        f'  desc "{description}"\n'
+        f'  homepage "{server_url()}/{package_repo(path)}"\n'
+        f'  url "{formula_url_prefix(path)}{tag}.tar.gz"\n'
         f'  sha256 "{release.digest}"\n'
         '  license "MIT"\n'
-        f'  head "{server_url()}/{cli_repo()}.git", branch: "master"\n\n'
+        f'{head}\n'
         '  depends_on xcode: ["26.4", :build]\n'
-        '  depends_on macos: :sequoia\n\n'
+        '  depends_on macos: :sequoia\n'
+        f'{build_dependency}\n'
         '  def install\n'
-        '    system "swift", "build", "-c", "release", "--disable-sandbox", "--product", "agents"\n'
-        '    bin.install ".build/release/agents"\n'
+        f'{build_environment}'
+        f'    system "swift", "build", "-c", "release", "--disable-sandbox", "--product", "{name}"\n'
+        f'    bin.install ".build/release/{name}"\n'
         '  end\n\n'
         '  test do\n'
-        '    assert_equal "agents #{version}", shell_output("#{bin}/agents --version").strip\n'
+        f'{command}'
         '  end\n'
         'end\n'
     )
@@ -195,15 +209,15 @@ def formula_template(release):
 def cask_template(release):
     return (
         '# frozen_string_literal: true\n\n'
-        'cask "agents-app" do\n'
+        'cask "facet" do\n'
         f'  version "{release.version}"\n'
         f'  sha256 "{release.digest}"\n\n'
         f'  url "{cask_url_template()}"\n'
-        '  name "Agents App"\n'
+        '  name "Facet"\n'
         '  desc "Manage agent skills and instructions"\n'
-        f'  homepage "{server_url()}/{app_repo()}"\n\n'
+        f'  homepage "{server_url()}/{package_repo(CASK)}"\n\n'
         '  depends_on macos: :sequoia\n\n'
-        '  app "Agents App.app"\n'
+        '  app "Facet.app"\n'
         'end\n'
     )
 
@@ -218,11 +232,11 @@ def render_package(path, source, release):
     if release is None:
         return source
     if source is None:
-        return formula_template(release) if path == FORMULA else cask_template(release)
-    if path == FORMULA:
+        return cask_template(release) if path == CASK else formula_template(path, release)
+    if path in FORMULAE:
         tag = release.tag_name or release.version
-        pin = single_match(rf'^  url "{re.escape(cli_url_prefix())}v?({VERSION})\.tar\.gz"$', source, path)
-        replacement = f'  url "{cli_url_prefix()}{tag}.tar.gz"'
+        pin = single_match(rf'^  url "{re.escape(formula_url_prefix(path))}v?({VERSION})\.tar\.gz"$', source, path)
+        replacement = f'  url "{formula_url_prefix(path)}{tag}.tar.gz"'
     else:
         single_match(rf'^  url "{re.escape(cask_url_template())}"$', source, path)
         pin = single_match(rf'^  version "({VERSION})"$', source, path)
@@ -238,7 +252,7 @@ def render_package(path, source, release):
 
 def render(files, releases):
     result = {}
-    for path in (FORMULA, CASK):
+    for path in PACKAGES:
         rendered = render_package(path, files.get(path), releases.get(path))
         if rendered is not None:
             result[path] = rendered
@@ -264,7 +278,7 @@ def heads():
 
 def package_files(revision):
     files = {}
-    for path in (FORMULA, CASK):
+    for path in PACKAGES:
         try:
             metadata = api(f"repos/{tap_repo()}/contents/{path}?ref={revision}")
         except subprocess.CalledProcessError:
@@ -279,7 +293,8 @@ def package_files(revision):
 def discover(plan_path):
     base, _ = heads()
     current = package_files(base)
-    releases = {FORMULA: cli_release(), CASK: app_release()}
+    releases = {path: formula_release(path) for path in FORMULAE}
+    releases[CASK] = app_release()
     desired = render(current, releases)
     changed = {k: v for k, v in current.items() if v is not None} != desired
     for path, release in releases.items():
@@ -342,7 +357,7 @@ def verify_existing_branch(base, head, bot):
     require(commits and len(commits) == comparison["ahead_by"]
             and all(signed_by_app(commit, bot) for commit in commits),
             f"Unexpected commit on {BRANCH}")
-    require(all(file["filename"] in (FORMULA, CASK) and file["status"] in ("added", "modified")
+    require(all(file["filename"] in PACKAGES and file["status"] in ("added", "modified")
                 for file in comparison["files"]), f"Unexpected files on {BRANCH}")
     return True
 
@@ -430,8 +445,9 @@ def propose(plan_path, bot):
     require(heads() == (base, head), "A proposal ref changed before creating or updating the pull request.")
     pull = current_pull(head, bot)
     body = "Verified published package updates. GitHub requires the tap checks before merging.\n\n"
-    for path, repository in ((FORMULA, cli_repo()), (CASK, app_repo())):
+    for path in PACKAGES:
         if path in releases and current.get(path) != desired.get(path):
+            repository = package_repo(path)
             release = releases[path]
             tag = release.tag_name or release.version
             body += (f"- [`{repository}` {tag}]({server_url()}/{repository}/releases/tag/{tag}) "

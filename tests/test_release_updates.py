@@ -15,14 +15,16 @@ NEXT_HEAD = "3" * 40
 APP_SLUG = "tap-updater"
 BOT = f"{APP_SLUG}[bot]"
 PACKAGES = {
-    updater.FORMULA: f'  url "{updater.cli_url_prefix()}0.2.0.tar.gz"\n  sha256 "{OLD_DIGEST}"\n  license "MIT"\n',
+    updater.FACET_FORMULA: f'  url "{updater.formula_url_prefix(updater.FACET_FORMULA)}0.2.0.tar.gz"\n  sha256 "{OLD_DIGEST}"\n  license "MIT"\n',
+    updater.KAGO_FORMULA: f'  url "{updater.formula_url_prefix(updater.KAGO_FORMULA)}v0.2.0.tar.gz"\n  sha256 "{OLD_DIGEST}"\n  license "MIT"\n',
     updater.CASK: f'  version "0.2.0"\n  sha256 "{OLD_DIGEST}"\n  url "{updater.cask_url_template()}"\n',
 }
 
 
 def releases(version="0.3.0", digest=NEW_DIGEST):
     return {
-        updater.FORMULA: updater.Release(version, digest, tag_name=version),
+        updater.FACET_FORMULA: updater.Release(version, digest, tag_name=version),
+        updater.KAGO_FORMULA: updater.Release(version, digest, tag_name=f"v{version}"),
         updater.CASK: updater.Release(version, digest, tag_name=f"v{version}"),
     }
 
@@ -41,21 +43,49 @@ class ReleaseTests(unittest.TestCase):
             for tag, draft, prerelease in tags
         ]
         with patch.object(updater, "api", return_value=[records[:1], records[1:]]):
-            self.assertEqual(updater.latest_release(updater.cli_repo())["tag_name"], "0.10.0")
+            self.assertEqual(updater.latest_release(updater.package_repo(updater.FACET_FORMULA))["tag_name"], "0.10.0")
         with patch.object(updater, "api", return_value=[[]]):
-            self.assertIsNone(updater.latest_release(updater.cli_repo()))
+            self.assertIsNone(updater.latest_release(updater.package_repo(updater.FACET_FORMULA)))
 
-    def test_reconcile_both_packages_and_bootstrap_from_empty(self):
+    def test_app_release_uses_facet_archive_and_verified_checksum(self):
+        filename = "Facet-0.3.0-universal.zip"
+        url = f"https://github.com/kagome-sh/app/releases/download/v0.3.0/{filename}"
+        release = {
+            "tag_name": "v0.3.0",
+            "assets": [
+                {"name": filename, "browser_download_url": url, "state": "uploaded",
+                 "digest": f"sha256:{NEW_DIGEST}"},
+                {"name": f"{filename}.sha256", "browser_download_url": f"{url}.sha256", "state": "uploaded"},
+            ],
+        }
+        with patch.dict(updater.os.environ, {
+            "TAP_REPOSITORY": "kagome-sh/homebrew-tap",
+            "GITHUB_SERVER_URL": "https://github.com",
+        }), patch.object(updater, "latest_release", return_value=release) as latest, patch.object(
+            updater, "download", return_value=f"{NEW_DIGEST}  {filename}\n".encode()
+        ) as download:
+            self.assertEqual(updater.app_release(), updater.Release("0.3.0", NEW_DIGEST, "v0.3.0"))
+            latest.assert_called_once_with("kagome-sh/app", ("v",))
+            download.assert_called_once_with(f"{url}.sha256")
+            release["assets"][0]["digest"] = f"sha256:{OLD_DIGEST}"
+            with self.assertRaisesRegex(ValueError, "SHA-256 values disagree"):
+                updater.app_release()
+
+    def test_reconcile_packages_and_bootstrap_from_empty(self):
         result = updater.render(PACKAGES, releases())
-        expected_formula = PACKAGES[updater.FORMULA].replace("0.2.0.tar.gz", "0.3.0.tar.gz")
         expected_cask = PACKAGES[updater.CASK].replace('version "0.2.0"', 'version "0.3.0"')
-        self.assertEqual(result[updater.FORMULA], expected_formula.replace(OLD_DIGEST, NEW_DIGEST))
+        for path in updater.FORMULAE:
+            expected_formula = PACKAGES[path].replace("0.2.0.tar.gz", "0.3.0.tar.gz")
+            self.assertEqual(result[path], expected_formula.replace(OLD_DIGEST, NEW_DIGEST))
         self.assertEqual(result[updater.CASK], expected_cask.replace(OLD_DIGEST, NEW_DIGEST))
         self.assertEqual(updater.render(result, releases()), result)
 
-        bootstrapped = updater.render({updater.FORMULA: None, updater.CASK: None}, releases())
-        self.assertIn("class Agents < Formula", bootstrapped[updater.FORMULA])
-        self.assertIn('cask "agents-app" do', bootstrapped[updater.CASK])
+        bootstrapped = updater.render(dict.fromkeys(updater.PACKAGES), releases())
+        self.assertIn("class Facet < Formula", bootstrapped[updater.FACET_FORMULA])
+        self.assertIn("class Kago < Formula", bootstrapped[updater.KAGO_FORMULA])
+        self.assertIn('bin.install ".build/release/kago"', bootstrapped[updater.KAGO_FORMULA])
+        self.assertIn('app "Facet.app"', bootstrapped[updater.CASK])
+        self.assertIn('cask "facet" do', bootstrapped[updater.CASK])
 
     def test_reject_same_version_digest_substitution_and_rollback(self):
         for path, source in PACKAGES.items():
@@ -72,8 +102,8 @@ class ReleaseTests(unittest.TestCase):
             with patch.dict(updater.os.environ, {"GITHUB_OUTPUT": str(output)}), patch.multiple(
                 updater,
                 heads=Mock(return_value=(BASE, None)),
-                package_files=Mock(return_value={updater.FORMULA: None, updater.CASK: None}),
-                cli_release=Mock(return_value=None),
+                package_files=Mock(return_value=dict.fromkeys(updater.PACKAGES)),
+                formula_release=Mock(return_value=None),
                 app_release=Mock(return_value=None),
             ):
                 updater.discover(plan)
@@ -88,10 +118,10 @@ class ReleaseTests(unittest.TestCase):
                 "base": BASE,
                 "releases": {path: updater.asdict(rel) for path, rel in releases().items()},
             }))
-            with patch.object(updater, "package_files", return_value={updater.FORMULA: None, updater.CASK: None}):
+            with patch.object(updater, "package_files", return_value=dict.fromkeys(updater.PACKAGES)):
                 updater.stage(plan, staged)
-            self.assertTrue((staged / updater.FORMULA).is_file())
-            self.assertTrue((staged / updater.CASK).is_file())
+            self.assertEqual({str(path.relative_to(staged)) for path in staged.rglob("*.rb")},
+                             set(updater.PACKAGES))
 
 
 class ProposalTests(unittest.TestCase):

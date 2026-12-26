@@ -1,21 +1,20 @@
 <p align="center">
-  <a href="https://github.com/agents-tools/cli">
-    <img src="https://raw.githubusercontent.com/agents-tools/.github/12f1ad84bd9536d6311f7c3e2c92feef54e34a9e/profile/assets/icon.png" width="160" alt="agents logo">
+  <a href="https://github.com/kagome-sh/facet">
+    <img src="https://raw.githubusercontent.com/kagome-sh/.github/e2850fd5da78a4eff0c089c946996d447ffb98e8/profile/assets/icon.png" width="160" alt="Kagome logo">
   </a>
 </p>
 
 <h1 align="center">homebrew-tap</h1>
 
-<p align="center">Install agents with Homebrew.</p>
+<p align="center">Install Facet and kago with Homebrew.</p>
 
 <p align="center">
-  <a href="https://github.com/agents-tools/homebrew-tap/actions/workflows/ci.yml"><img src="https://github.com/agents-tools/homebrew-tap/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://github.com/kagome-sh/homebrew-tap/actions/workflows/ci.yml"><img src="https://github.com/kagome-sh/homebrew-tap/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
 
 <p align="center">
   <a href="#overview">Overview</a> ·
-  <a href="#quick-look">Quick look</a> ·
   <a href="#install">Install</a> ·
   <a href="#published-release-updates">Release updates</a> ·
   <a href="#formula-maintenance">Formula maintenance</a> ·
@@ -26,50 +25,47 @@
 
 ## Overview
 
-This is the Homebrew tap for [agents](https://github.com/agents-tools/cli),
-the CLI for installing and updating agent skills and instructions, and
-[Agents App](https://github.com/agents-tools/app), the native macOS app. The
-formula and cask track their upstream releases. The tap has no independent
-version or release tags.
-
-## Quick look
-
-```sh
-brew tap agents-tools/tap
-brew install agents-tools/tap/agents
-agents --version
-```
+This is the Kagome Homebrew tap for the [Facet CLI](https://github.com/kagome-sh/facet),
+[Facet for macOS](https://github.com/kagome-sh/app), and
+[kago](https://github.com/kagome-sh/kago). The tap publishes each package
+after its first upstream stable release passes validation.
 
 ## Install
 
-### Agents App
+### Facet CLI
+
+Facet applies configuration across coding agents and manages credentials and
+quotas. The CLI requires macOS 15 (Sequoia) or later and Xcode 26.4 or later
+(Swift 6.3). The macOS version must also support the installed Xcode release.
 
 ```sh
-brew install --cask agents-tools/tap/agents-app
+brew install kagome-sh/tap/facet
+facet --version
 ```
 
-The fully qualified install grants [Homebrew trust](https://docs.brew.sh/Tap-Trust)
-to the Agents App cask on Homebrew versions that require tap trust.
+Once the formula is published, use `brew install --HEAD kagome-sh/tap/facet`
+to build the upstream `master` branch.
 
-Agents App requires macOS 15 (Sequoia) or later. The cask installs the universal
-app for Apple silicon and Intel. Open **Agents App** from Applications after
-installation.
+### kago
 
-### agents CLI
-
-The Quick look installs the stable release selected by
-[Formula/agents.rb](Formula/agents.rb)'s archive URL and SHA-256. Homebrew,
-macOS 15 (Sequoia) or later, and Xcode 26.4 or later (Swift 6.3) are required.
-Building from source also requires a macOS version supported by that Xcode release.
-
-For a development build from the upstream `master` branch, use the HEAD
-channel:
+kago runs agents in isolated Linux micro-VMs.
 
 ```sh
-brew install --HEAD agents-tools/tap/agents
+brew install kagome-sh/tap/kago
+kago --help
 ```
 
-Both channels build the public [source repository](https://github.com/agents-tools/cli).
+### Facet for macOS
+
+```sh
+brew install --cask kagome-sh/tap/facet
+```
+
+The qualified install grants [Homebrew trust](https://docs.brew.sh/Tap-Trust)
+for this cask on Homebrew versions that require tap trust. The universal app
+requires macOS 15 (Sequoia) or later and supports Apple silicon and Intel.
+Open **Facet** from Applications after installation. Its bundle ID is
+`sh.kagome.facet`.
 
 ## Published-release updates
 
@@ -77,42 +73,42 @@ Both channels build the public [source repository](https://github.com/agents-too
 and can be dispatched on `master` using a four-stage pull-based pipeline
 (`discover → stage → verify → propose`):
 
-1. `discover` (read-only `GITHUB_TOKEN`) queries upstream `agents-tools/cli`
-   and `agents-tools/app` stable releases (treating zero published releases as
-   a clean no-op).
-2. `stage` (read-only) renders candidate `Formula/agents.rb` and
-   `Casks/agents-app.rb` files into an artifact.
+1. `discover` (read-only `GITHUB_TOKEN`) queries `kagome-sh/facet`,
+   `kagome-sh/kago` and `kagome-sh/app` for stable releases. A package with
+   no published release produces no update.
+2. `stage` (read-only) renders candidate `Formula/facet.rb`,
+   `Formula/kago.rb` and `Casks/facet.rb` files into an artifact.
 3. `verify` (read-only macOS runner) runs `brew style`, `brew audit --strict`,
-   `brew install`/`brew test`, and cask `codesign --verify` before any write
-   credential is minted.
+   `brew install` and `brew test`, and checks the cask signature and bundle ID
+   before the proposal job can mint a write token.
 4. `propose` (default branch only, after `verify` succeeds) mints a short-lived
-   token for the repository-scoped `agents-tools-tap-updater` App
+   token for the repository-scoped `kagome-tap-updater` App
    (`contents: write`, `pull_requests: write`), opens or updates the proposal
    PR, and enables auto-merge (`gh pr merge --auto --squash --subject ... --body ''`).
 
 Run the updater tests from the tap root with
 `python3 -B -m unittest discover -s tests`. To inspect upstream releases without
 mutating anything, run
-`python3 -B scripts/release_updates.py discover /tmp/agents-tap-release-update.json`.
+`python3 -B scripts/release_updates.py discover /tmp/kagome-tap-release-update.json`.
 
 ## Formula maintenance
 
-Prepare formula updates after the upstream release is published, following the
-[agents release checklist](https://github.com/agents-tools/cli/blob/master/Documentation/Reference/Release.md).
+Prepare formula updates after the upstream release is published. For Facet,
+follow the [Facet release checklist](https://github.com/kagome-sh/facet/blob/master/Documentation/Reference/Release.md).
 Select the release archive, verify its SHA-256 digest, and update the formula's
 source URL, checksum, dependencies and test block as needed. Include the selected
 release, digest and validation results in the pull request, as required by the
-[family versioning standard](https://github.com/agents-tools/.github/blob/master/VERSIONING.md).
+[family versioning standard](https://github.com/kagome-sh/.github/blob/master/VERSIONING.md).
 
 Use a fresh macOS environment with Homebrew and an unregistered
-`agents-tools/tap` namespace. From a committed task worktree, run the
-[shared Homebrew validation commands](https://github.com/agents-tools/github-workflows#local-validation)
+`kagome-sh/tap` namespace. From a committed task worktree, run the
+[shared Homebrew validation commands](https://github.com/kagome-sh/github-workflows#local-validation)
 using a checkout of the shared workflow repository at the accepted CI revision:
 
 ```sh
-bash /path/to/github-workflows/scripts/check-homebrew agents-tools/tap
+bash /path/to/github-workflows/scripts/check-homebrew kagome-sh/tap
 # Also source-install and test changed formulae:
-bash /path/to/github-workflows/scripts/check-homebrew agents-tools/tap origin/master HEAD
+bash /path/to/github-workflows/scripts/check-homebrew kagome-sh/tap origin/master HEAD
 ```
 
 The shared script temporarily registers this checkout as the tap and removes
@@ -125,7 +121,7 @@ With no formulae, validation succeeds with a notice.
 On pull requests, CI uses the PR base and head to select changed formulae and
 validates the checkout's test merge commit. Deleted formulae are not installed.
 The required contexts are `policy / policy` and `homebrew / homebrew`, supplied
-by the pinned reusable workflows in `agents-tools/github-workflows`. Both
+by the pinned reusable workflows in `kagome-sh/github-workflows`. Both
 workflows run on branch pushes and pull requests. Title edits rerun only source
 policy. Both workflows also support manual dispatch.
 
@@ -133,26 +129,28 @@ For workflow changes, run `actionlint` on every workflow.
 
 ## Cask maintenance
 
-Update [Casks/agents-app.rb](Casks/agents-app.rb) after the
-[upstream app release](https://github.com/agents-tools/app/releases) is published.
-Verify the universal ZIP's SHA-256 digest and update the cask version and
-checksum together. Include the release, digest and validation results in the
-pull request.
+Update `Casks/facet.rb` after the
+[upstream app release](https://github.com/kagome-sh/app/releases) is published.
+Verify the SHA-256 digest of `Facet-<version>-universal.zip` from the
+`v<version>` release. Update the cask version and checksum together. Include
+the release, digest and validation results in the pull request.
 
 The `cask` CI job checks Homebrew style, installs the published archive into
 a temporary application directory and verifies the installed app's code
-signature. Run the same checks from the tap root in a fresh macOS environment
-with Homebrew and an unregistered `agents-tools/tap` namespace. Commit the
-candidate first so Homebrew can clone the checkout.
+signature and bundle ID. Run the same checks from the tap root in a fresh
+macOS environment with Homebrew and an unregistered `kagome-sh/tap` namespace.
+Commit the candidate first so Homebrew can clone the checkout.
 
 ```sh
 appdir="$(mktemp -d)"
-brew style Casks/agents-app.rb
-brew tap agents-tools/tap "$PWD"
-brew install --cask --appdir="$appdir" agents-tools/tap/agents-app
-codesign --verify --deep --strict "$appdir/Agents App.app"
-brew uninstall --cask agents-tools/tap/agents-app
-brew untap agents-tools/tap
+brew style Casks/facet.rb
+brew tap kagome-sh/tap "$PWD"
+brew install --cask --appdir="$appdir" kagome-sh/tap/facet
+codesign --verify --deep --strict "$appdir/Facet.app"
+bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$appdir/Facet.app/Contents/Info.plist")"
+test "$bundle_id" = sh.kagome.facet
+brew uninstall --cask kagome-sh/tap/facet
+brew untap kagome-sh/tap
 rmdir "$appdir"
 ```
 
@@ -161,7 +159,7 @@ rmdir "$appdir"
 Render and check the committed
 [social preview](.github/assets/social-preview/social-preview.png) locally with
 the local `github-readme-design` toolchain.
-Use the `agents-tools/.github` standard's `DESIGN.md`, `.github/design/fonts`,
+Use the `kagome-sh/.github` standard's `DESIGN.md`, `.github/design/fonts`,
 `profile/catalog.json` and light-page icon at `profile/assets/icon.png`, with
 repository selector `homebrew-tap`. Follow the toolchain's documented render
 and check commands, review the generated PNG and commit it.
@@ -169,9 +167,9 @@ and check commands, review the generated PNG and commit it.
 ## Contributing
 
 Read the organization's
-[contributing guide](https://github.com/agents-tools/.github/blob/master/CONTRIBUTING.md)
+[contributing guide](https://github.com/kagome-sh/.github/blob/master/CONTRIBUTING.md)
 and follow its
-[maintenance change flow](https://github.com/agents-tools/.github/blob/master/MAINTENANCE.md#change-flow).
+[maintenance change flow](https://github.com/kagome-sh/.github/blob/master/MAINTENANCE.md#change-flow).
 See [Formula maintenance](#formula-maintenance) and
 [Cask maintenance](#cask-maintenance) for the repository's validation commands.
 

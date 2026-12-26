@@ -118,7 +118,9 @@ jobs:
               brew trust --cask "$tap_ns/$name"
             fi
             brew install --cask --appdir="$appdir" "$tap_ns/$name"
-            codesign --verify --deep --strict "$appdir/Agents App.app"
+            codesign --verify --deep --strict "$appdir/Facet.app"
+            bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$appdir/Facet.app/Contents/Info.plist")"
+            test "$bundle_id" = sh.kagome.facet
             rm -rf "$appdir"
           done
 

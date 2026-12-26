@@ -18,9 +18,9 @@ jobs:
   homebrew:
     permissions:
       contents: read
-    uses: agents-tools/github-workflows/.github/workflows/homebrew.yml@c43c31fcb6dbe8fbde9bfc72621951ac741d784d
+    uses: kagome-sh/github-workflows/.github/workflows/homebrew.yml@c43c31fcb6dbe8fbde9bfc72621951ac741d784d
     with:
-      tap: agents-tools/tap
+      tap: kagome-sh/tap
 
   cask:
     runs-on: macos-15
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate and install Agents App
+      - name: Validate and install Facet
         shell: bash
         run: |
           set -euo pipefail
@@ -41,10 +41,12 @@ jobs:
             exit 0
           fi
           appdir="$(mktemp -d)"
-          brew style Casks/agents-app.rb
-          brew tap agents-tools/tap "$PWD"
+          brew style Casks/facet.rb
+          brew tap kagome-sh/tap "$PWD"
           if brew command trust >/dev/null 2>&1; then
-            brew trust --cask agents-tools/tap/agents-app
+            brew trust --cask kagome-sh/tap/facet
           fi
-          brew install --cask --appdir="$appdir" agents-tools/tap/agents-app
-          codesign --verify --deep --strict "$appdir/Agents App.app"
+          brew install --cask --appdir="$appdir" kagome-sh/tap/facet
+          codesign --verify --deep --strict "$appdir/Facet.app"
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$appdir/Facet.app/Contents/Info.plist")"
+          test "$bundle_id" = sh.kagome.facet

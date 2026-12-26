@@ -1,4 +1,3 @@
-/.agent/*
-!/.agent/instructions/
-!/.agent/agents.yaml
-!/.agent/agents.resolved
+/.build/
+/facet.local.yaml
+/.agents/.facet/

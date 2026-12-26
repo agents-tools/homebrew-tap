@@ -158,7 +158,7 @@ rmdir "$appdir"
 
 Render and check the committed
 [social preview](.github/assets/social-preview/social-preview.png) locally with
-the local `github-readme-design` toolchain.
+the organization presentation toolchain.
 Use the `kagome-sh/.github` standard's `DESIGN.md`, `.github/design/fonts`,
 `profile/catalog.json` and light-page icon at `profile/assets/icon.png`, with
 repository selector `homebrew-tap`. Follow the toolchain's documented render

@@ -19,6 +19,6 @@ and inherited [contributing guide](https://github.com/kagome-sh/.github/blob/mas
   `policy / policy` and `homebrew / homebrew`. Confirm those exact contexts on
   the candidate's real CI runs before required-check activation.
 - Render and check the committed social preview locally with the
-  local `github-readme-design` toolchain
+  organization presentation toolchain
   and the `kagome-sh/.github` standard inputs. Follow the README's local
   validation instructions and commit reviewed assets.
